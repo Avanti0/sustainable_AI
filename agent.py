@@ -11,11 +11,25 @@ from harness.llm import chat
 
 COURSES = frozenset({"DSA", "OS", "CN", "DBMS", "PROB"})
 KINDS = frozenset({"quiz", "exam", "assignment", "lab", "viva"})
-TIMESTAMP = re.compile(r"^(\d\d/\d\d/\d\d), (\d{1,2}:\d\d [ap]m) - ", re.M | re.I)
-CHAT_TIME_FORMAT = "%d/%m/%y %I:%M %p"
+# The opening bracket identifies iPhone timestamps, which include seconds.
+TIMESTAMP = re.compile(
+    r"^(?P<iphone>\u200e?\[)?"
+    r"(?P<stamp>\d{1,2}/\d{1,2}/\d\d, \d{1,2}:\d\d(?(iphone):\d\d)[ \u00a0\u202f][ap]m)"
+    r"(?(iphone)\] | - )",
+    re.M | re.I,
+)
+ANDROID_TIME_FORMAT = "%d/%m/%y, %I:%M %p"
+IPHONE_TIME_FORMAT = "%d/%m/%y, %I:%M:%S %p"
+IPHONE_SYSTEM_MESSAGE = re.compile(r"\u200e.+ (?:created group .+|added you|left)")
 QUESTION_TIME_FORMAT = "%Y-%m-%d %H:%M"
 DATE_FORMAT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-NOISE = frozenset({"+1", "ok", "okk", "ty", "lol", "<media omitted>", "this message was deleted"})
+NOISE = frozenset({
+    "+1", "ok", "okk", "ty", "lol", "<media omitted>", "image omitted",
+    "this message was deleted", "this message was deleted.",
+})
+UNSPECIFIED_VENUES = frozenset({
+    "", "class", "classroom", "lab", "none", "not specified", "null", "same room", "same venue", "tba", "tbd", "unknown",
+})
 MAX_OUTPUT_TOKENS = 768
 MAX_ATTEMPTS = 2
 RECENT_CONTEXT = 12
@@ -33,9 +47,9 @@ Scan the MISSED section from start to finish. For each event, copy the exact M-p
 ID of its announcement, update or confirmation. Never cite a B-prefixed message.
 Use BACKGROUND only to clarify references and dates. Connect short replies to their
 questions. Unanswered questions and rumours don't count.
-For each event, use the latest confirmed date and room. A room-only update doesn't
-undo an earlier date change. Copy the room as written or use JSON null (not "null").
-Include rescheduled events on the new date; exclude events still cancelled.
+Report each event in a timetable. A reschedule replaces the old date and keeps the
+room unless it also changes. A room-only update keeps the current date. Copy the
+latest confirmed room as written or use JSON null. Exclude events still cancelled.
 Exclude dates before the return day; include events on that day.
 A forwarded class project or assignment deadline counts, even if repeated. Merge
 repeats of the same event. Keep separate quizzes in the same course.
@@ -65,13 +79,17 @@ def _parse_chat(text: str) -> list[Message]:
         sender, separator, body = first_line.partition(": ")
         if not separator:
             continue
+        iphone = header["iphone"] is not None
         try:
-            sent = datetime.strptime(" ".join(header.groups()), CHAT_TIME_FORMAT)
+            sent = datetime.strptime(header["stamp"], IPHONE_TIME_FORMAT if iphone else ANDROID_TIME_FORMAT)
         except ValueError:
             continue
         message = (body + newline + rest).strip()
+        if iphone and IPHONE_SYSTEM_MESSAGE.fullmatch(message):
+            continue
+        message = message.lstrip("\u200e").lstrip()
         if message and message.casefold() not in NOISE:
-            messages.append(Message(index, sent, sender, message))
+            messages.append(Message(index, sent, sender.lstrip("\u200e"), message))
     return messages
 
 
@@ -101,24 +119,28 @@ def _date_hints(msg: Message) -> str:
     return "; ".join(f"{label}={day}" for label, day in hints.items())
 
 
-def _format_messages(messages: list[Message], prefix: str) -> str:
+def _format_messages(messages: dict[str, Message]) -> str:
     entries = []
-    for msg in messages:
-        entry = f"{prefix}{msg.id} [{msg.sent:%Y-%m-%d %a %H:%M}] {msg.sender}: {msg.text}"
+    for source, msg in messages.items():
+        entry = f"{source} [{msg.sent:%Y-%m-%d %a %H:%M}] {msg.sender}: {msg.text}"
         hints = _date_hints(msg)
         entries.append(f"{entry} [date hints: {hints}]" if hints else entry)
     return "\n".join(entries)
 
 
-def _make_prompt(background: list[Message], missed: list[Message], asked_on: datetime) -> str:
-    return "\n".join((
+def _make_prompt(background: list[Message], missed: list[Message], asked_on: datetime) -> tuple[str, set[str]]:
+    # Number prompt entries so filtered export records cannot shift source IDs.
+    context = {f"B{i}": msg for i, msg in enumerate(background, 1)}
+    sources = {f"M{i}": msg for i, msg in enumerate(missed, len(background) + 1)}
+    prompt = "\n".join((
         f"Return time: {asked_on:%Y-%m-%d %a %H:%M}",
         "BACKGROUND (context only):",
-        _format_messages(background, "B"),
+        _format_messages(context),
         "MISSED (eligible sources):",
-        _format_messages(missed, "M"),
+        _format_messages(sources),
         f"Return only events on or after {asked_on:%Y-%m-%d} with an M source.",
     ))
+    return prompt, set(sources)
 
 
 def _valid_date(value: object) -> date:
@@ -127,7 +149,14 @@ def _valid_date(value: object) -> date:
     return date.fromisoformat(value)
 
 
-def _parse_events(reply: str, source_ids: set[str], return_day: date) -> list[dict]:
+def _venue_name(venue: str, transcript: str) -> str | None:
+    if venue.casefold() in UNSPECIFIED_VENUES:
+        return None
+    match = re.search(rf"(?<!\w){re.escape(venue)}(?!\w)", transcript, re.I)
+    return match.group() if match else None
+
+
+def _parse_events(reply: str, source_ids: set[str], return_day: date, transcript: str) -> list[dict]:
     payload = json.loads(reply)
     if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
         raise ValueError("expected an object with an events list")
@@ -149,14 +178,12 @@ def _parse_events(reply: str, source_ids: set[str], return_day: date) -> list[di
             raise ValueError("venue must be a room name or null")
         if day >= return_day:
             key = course, kind, day
-            room = venue.strip() if venue else ""
-            if not room or room.casefold() == "null":
-                room = events.get(key, {}).get("venue")
+            room = _venue_name((venue or "").strip(), transcript) or events.get(key, {}).get("venue")
             events[key] = {"course": course, "kind": kind, "date": day.isoformat(), "venue": room}
     return list(events.values())
 
 
-def _extract_events(prompt: str, source_ids: set[str], return_day: date) -> list[dict]:
+def _extract_events(prompt: str, source_ids: set[str], return_day: date, transcript: str) -> list[dict]:
     messages = [
         {"role": "system", "content": f"{INSTRUCTIONS}\n{ALLOWED_EVENTS}"},
         {"role": "user", "content": prompt},
@@ -165,7 +192,7 @@ def _extract_events(prompt: str, source_ids: set[str], return_day: date) -> list
     for _ in range(MAX_ATTEMPTS):
         reply = chat(messages, max_tokens=MAX_OUTPUT_TOKENS, json_mode=True)
         try:
-            return _parse_events(reply, source_ids, return_day)
+            return _parse_events(reply, source_ids, return_day, transcript)
         except ValueError as exc:
             error = exc
             correction = {"role": "user", "content": f"Fix the output: {exc}. Return valid JSON."}
@@ -177,9 +204,11 @@ def answer(question: dict, chat_path: str) -> list[dict]:
     since = datetime.strptime(question["since"], QUESTION_TIME_FORMAT)
     asked_on = datetime.strptime(question["asked_on"], QUESTION_TIME_FORMAT)
     messages = _parse_chat(Path(chat_path).read_text(encoding="utf-8-sig"))
-    missed = [msg for msg in messages if since <= msg.sent <= asked_on]
+    end = asked_on + timedelta(minutes=1)  # Questions specify the return time to the minute.
+    missed = [msg for msg in messages if since <= msg.sent < end]
     if not missed:
         return []
     background = _background_context([msg for msg in messages if msg.sent < since], missed)
-    prompt = _make_prompt(background, missed, asked_on)
-    return _extract_events(prompt, {f"M{msg.id}" for msg in missed}, asked_on.date())
+    prompt, source_ids = _make_prompt(background, missed, asked_on)
+    transcript = "\n".join(msg.text for msg in (*background, *missed))
+    return _extract_events(prompt, source_ids, asked_on.date(), transcript)

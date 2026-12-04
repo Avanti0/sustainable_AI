@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 310" role="img" aria-labelledby="title description">
+  <title id="title">SustAInd before and after benchmark</title>
+  <desc id="description">Across seven questions, estimated energy fell from 17,019 joules to 539 joules. Event F1 rose from 0.680 to 0.894. Both final exports scored the same.</desc>
+  <rect width="920" height="310" rx="20" fill="#eef3f7"/>
+  <g font-family="Arial, sans-serif" fill="#132638">
+    <text x="28" y="42" font-size="25" font-weight="700">Seven-question benchmark</text>
+    <text x="28" y="65" font-size="14" fill="#41576b">Workshop starter compared with the final agent on Android and iPhone</text>
+    <rect x="28" y="85" width="422" height="195" rx="12" fill="#ffffff"/>
+    <rect x="470" y="85" width="422" height="195" rx="12" fill="#ffffff"/>
+    <g font-size="18" font-weight="700">
+      <text x="46" y="117">Estimated energy</text>
+      <text x="488" y="117">Event F1</text>
+    </g>
+    <g font-size="15">
+      <text x="46" y="151">Starter</text>
+      <text x="46" y="217">Final, both exports</text>
+      <text x="488" y="151">Starter</text>
+      <text x="488" y="217">Final, both exports</text>
+    </g>
+    <g font-size="15" font-weight="700">
+      <text x="432" y="151" text-anchor="end">17,019 J</text>
+      <text x="432" y="217" text-anchor="end">539 J</text>
+      <text x="874" y="151" text-anchor="end">0.680</text>
+      <text x="874" y="217" text-anchor="end">0.894</text>
+    </g>
+  </g>
+  <g fill="#e3eaf0">
+    <rect x="46" y="162" width="386" height="14" rx="3"/>
+    <rect x="46" y="228" width="386" height="14" rx="3"/>
+    <rect x="488" y="162" width="386" height="14" rx="3"/>
+    <rect x="488" y="228" width="386" height="14" rx="3"/>
+  </g>
+  <g fill="#586b80">
+    <rect x="46" y="162" width="386" height="14" rx="3"/>
+    <rect x="488" y="162" width="262.48" height="14" rx="3"/>
+  </g>
+  <g fill="#05765c">
+    <rect x="46" y="228" width="12.23" height="14" rx="3"/>
+    <rect x="488" y="228" width="345.08" height="14" rx="3"/>
+  </g>
+</svg>
